@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import axios from 'axios';
 import { useSelector } from 'react-redux';
 import { createRhsReviewItems } from '../molecule/utils/rhsObservations';
 import { createReviewDataSelector } from './reviewDataModel';
@@ -12,70 +13,37 @@ export const useReviewDataModel = (data, enabled = true) => {
   const selector = useMemo(createReviewDataSelector, []);
   const [response, setResponse] = useState(null);
   const [retry, setRetry] = useState(0);
-  const viewport = useRef({ ids: [], listener: null });
-  const prioritizeScores = useCallback(ids => {
-    viewport.current.ids = ids;
-    viewport.current.listener?.(ids);
-  }, []);
   const reloadScores = useCallback(() => setRetry(value => value + 1), []);
-  // Only request identity matters here. Fresh projection objects, filters and viewer acknowledgements do not refetch.
-  const requestKey = useMemo(
-    () =>
-      JSON.stringify([
-        targetId,
-        data.observations.map(({ id, cmpd }) => ({ id, cmpd })).sort((a, b) => String(a.id).localeCompare(String(b.id)))
-      ]),
-    [targetId, data.observations]
-  );
+  // The target response already includes every design, irrespective of filtering, grouping or scroll position.
+  const hasDesigns = data.observations.length > 0;
+  const request = useMemo(() => (enabled && targetId != null && hasDesigns ? { targetId, retry } : null), [
+    enabled,
+    targetId,
+    hasDesigns,
+    retry
+  ]);
   useEffect(() => {
-    const [target, observations] = JSON.parse(requestKey);
-    if (!enabled || target === null || target === undefined || !observations.length) return undefined;
-    const currentViewport = viewport.current;
-    let active = true;
-    let partial = EMPTY_DATA;
-    const publish = (value, status, error = null) => {
-      if (active) setResponse({ key: requestKey, retry, data: value, status, error });
+    if (!request) return undefined;
+    const source = axios.CancelToken.source();
+    const publish = (data, error = null) => {
+      if (!source.token.reason) setResponse({ request, data, error, status: error ? 'error' : 'ready' });
     };
-    loadReviewScoreData({
-      targetId: target,
-      observations,
-      active: () => active,
-      subscribeVisible: listener => {
-        currentViewport.listener = listener;
-        listener(currentViewport.ids);
-        return () => {
-          if (currentViewport.listener === listener) currentViewport.listener = null;
-        };
-      },
-      onPartial: value => {
-        partial = value;
-        publish(value, 'loading');
-      }
-    }).then(
-      value => {
-        publish(value, 'ready');
-      },
-      error => {
-        publish(partial, 'error', error.message || String(error));
-      }
+    loadReviewScoreData({ targetId: request.targetId, cancelToken: source.token }).then(
+      value => publish(value),
+      error => publish(EMPTY_DATA, error.message || String(error))
     );
-    return () => {
-      active = false;
-      currentViewport.listener = null;
-    };
-  }, [requestKey, retry, enabled]);
-  const current = response?.key === requestKey && response.retry === retry ? response : null;
+    return () => source.cancel();
+  }, [request]);
+  const current = response?.request === request ? response : null;
   const model = useSelector(state => selector(state, current?.data || EMPTY_DATA));
   return useMemo(
     () => ({
       ...model,
-      scoreDataStatus: !data.observations.length ? 'ready' : current?.status || 'loading',
-      readyScoreIds: current?.data.readyIds,
+      scoreDataStatus: hasDesigns ? current?.status || 'loading' : 'ready',
       scoreDataError: current?.error || null,
-      prioritizeScores,
       reloadScores
     }),
-    [model, data.observations.length, current, reloadScores, prioritizeScores]
+    [model, hasDesigns, current, reloadScores]
   );
 };
 

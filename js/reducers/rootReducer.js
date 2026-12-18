@@ -38,10 +38,13 @@ const rootReducer = (state, action) => {
     selection.unifiedFilter.rhs.resetVersion = (state?.selectionReducers?.unifiedFilter?.rhs?.resetVersion || 0) + 1;
     return {
       ...action.newState,
-      // Quality history comes from the live server feed, including when opening a legacy INIT snapshot.
+      // Only carry live history into a snapshot of the same target. Legacy snapshots may contain stale grades.
       apiReducers: {
         ...(action.newState.apiReducers ?? apiReducers(undefined, action)),
-        quality_statuses: state?.apiReducers?.quality_statuses ?? []
+        quality_statuses:
+          state?.apiReducers?.target_on === action.newState.apiReducers?.target_on
+            ? state?.apiReducers?.quality_statuses ?? []
+            : []
       },
       selectionReducers: {
         ...selection,
@@ -56,6 +59,7 @@ const rootReducer = (state, action) => {
   if (action.type === apiConstants.SET_TARGET_ON && state && state.apiReducers?.target_on !== action.target_on) {
     state = {
       ...state,
+      apiReducers: { ...state.apiReducers, quality_statuses: [] },
       selectionReducers: {
         ...state.selectionReducers,
         review: normalizeReviewSettings(),

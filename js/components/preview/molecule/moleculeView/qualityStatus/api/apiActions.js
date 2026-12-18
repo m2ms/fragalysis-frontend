@@ -1,40 +1,31 @@
-import { addQualityStatus, setQualityStatuses } from "../../../../../../reducers/api/actions";
-import { DJANGO_CONTEXT } from "../../../../../../utils/djangoContext";
-import { getQualityStatusPages, postQualityStatuse } from "./api";
-
-/**
- * Set quality statuses sorted by timestamp descending
- * @param {Array} statuses
- */
-export const setQualityStatusesAction = statuses => (dispatch, getState) => {
-  // Match review history and export when two saves have the same timestamp.
-  statuses.sort((a, b) => {
-    if (a.timestamp === b.timestamp) return b.id - a.id;
-    return a.timestamp < b.timestamp ? 1 : -1;
-  });
-  dispatch(setQualityStatuses(statuses));
-};
+import { addQualityStatus, setQualityStatuses } from '../../../../../../reducers/api/actions';
+import { DJANGO_CONTEXT } from '../../../../../../utils/djangoContext';
+import { loadReviewGrades } from '../../../../review/reviewDataApi';
+import { postQualityStatuse } from './api';
 
 // An export can finish while the periodic status read is still in flight.
 const latestReads = new WeakMap();
 export const refreshQualityStatuses = () => async (dispatch, getState) => {
+  const targetId = getState().apiReducers.target_on;
+  if (targetId == null) return;
   const request = {};
   latestReads.set(getState, request);
-  const current = () => latestReads.get(getState) === request;
+  const current = () => latestReads.get(getState) === request && getState().apiReducers.target_on === targetId;
   try {
     while (current()) {
       const before = getState().apiReducers.quality_statuses;
-      const statuses = await getQualityStatusPages(undefined, current);
+      const statuses = await loadReviewGrades(targetId);
       if (!current()) return;
-      // A review may have been saved while these pages were being read.
+      // A review may have been saved while the target request was in flight.
       if (before !== getState().apiReducers.quality_statuses) continue;
-      dispatch(setQualityStatusesAction(statuses));
+      // The endpoint returns the full history in descending timestamp and ID order.
+      dispatch(setQualityStatuses(statuses));
       return;
     }
   } catch (error) {
-    console.warn('Unable to refresh quality statuses', error);
+    if (current()) console.warn('Unable to refresh quality statuses', error);
   } finally {
-    if (current()) latestReads.delete(getState);
+    if (latestReads.get(getState) === request) latestReads.delete(getState);
   }
 };
 
@@ -54,4 +45,4 @@ export const addPeerReviewStatus = data => async (dispatch, getState) => {
   const status = await postQualityStatuse(dataWithPeerReviewStatus);
   dispatch(addQualityStatusAction(status));
   return status;
-}
+};

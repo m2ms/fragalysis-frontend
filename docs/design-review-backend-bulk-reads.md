@@ -1,5 +1,11 @@
 # Bulk reads for Design Review scores and grades
 
+**Implemented 2026-12-18.** This document preserves the original proposal. See the
+[merged backend implementation](https://github.com/xchem/fragalysis-backend/pull/1113) and the
+[frontend integration and verification record](design-review-client-revision-implementation-plan.md#target-wide-score-and-grade-reads-2026-12-18).
+The backend uses the score property's target and excludes conflicting computed sets. It also returns
+scores whose computed set is missing.
+
 Design Review needs **one GET for all scores on the selected target** and **a separate GET for all grades on that target**. A caller can fetch either independently. Each response must be complete in one HTTP request and contain only data belonging to the requested target. The following route names and JSON shapes are proposals for the backend team.
 
 | Proposed GET | Contents of one successful response |

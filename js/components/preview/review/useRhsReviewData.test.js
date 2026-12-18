@@ -5,7 +5,7 @@ import { Provider } from 'react-redux';
 import { legacy_createStore } from 'redux';
 import { selectRhsObservationData } from '../molecule/utils/rhsObservations';
 import { loadReviewScoreData } from './reviewDataApi';
-import { useRhsReviewData } from './useRhsReviewData';
+import { useReviewDataModel, useRhsReviewData } from './useRhsReviewData';
 
 jest.mock('./reviewDataApi', () => ({ loadReviewScoreData: jest.fn() }));
 const deferred = () => {
@@ -33,6 +33,25 @@ const reduceViewerUpdate = (state = stateFor(), action) =>
 const reduceTargetUpdate = (state = stateFor(), action) => (action.type === 'TARGET' ? stateFor(2) : state);
 
 describe('review data integration', () => {
+  it('waits for loaded designs and reads the whole target once across changes in visible membership', async () => {
+    expect.hasAssertions();
+    loadReviewScoreData.mockReset().mockResolvedValue(empty);
+    const store = legacy_createStore(reduceViewerUpdate);
+    const wrapper = ({ children }) => <Provider store={store}>{children}</Provider>;
+    const observations = Array.from({ length: 1000 }, (_, id) => ({ id, cmpd: id % 546 }));
+    const { result, rerender } = renderHook(input => useReviewDataModel(input, input.enabled), {
+      initialProps: { enabled: false, observations },
+      wrapper
+    });
+    rerender({ enabled: true, observations: [] });
+    expect(loadReviewScoreData).not.toHaveBeenCalled();
+    rerender({ enabled: true, observations });
+    await waitFor(() => expect(result.current.scoreDataStatus).toBe('ready'));
+    rerender({ enabled: true, observations: observations.slice(200) });
+    expect(loadReviewScoreData).toHaveBeenCalledTimes(1);
+    expect(loadReviewScoreData).toHaveBeenCalledWith({ targetId: 1, cancelToken: expect.anything() });
+  });
+
   it('feeds the existing ordered cards and keeps identities/work stable across viewer updates and filtering', async () => {
     expect.hasAssertions();
     loadReviewScoreData.mockReset();
@@ -70,7 +89,7 @@ describe('review data integration', () => {
       store.dispatch({ type: 'TARGET' });
       rerender(propsFor(store.getState()));
     });
-    expect(oldOwner.active()).toBe(false);
+    expect(oldOwner.cancelToken.reason).toBeDefined();
     await act(async () => next.resolve(empty));
     expect(result.current.items[0].id).toBe('2');
     await act(async () =>
@@ -99,6 +118,6 @@ describe('review data integration', () => {
     expect(result.current.scoreDataError).toBeNull();
     const owner = loadReviewScoreData.mock.calls[1][0];
     unmount();
-    expect(owner.active()).toBe(false);
+    expect(owner.cancelToken.reason).toBeDefined();
   });
 });

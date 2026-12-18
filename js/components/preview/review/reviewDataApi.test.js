@@ -1,174 +1,98 @@
 import { api } from '../../../utils/api';
-import { loadReviewScoreData } from './reviewDataApi';
+import { loadReviewGrades, loadReviewScoreData } from './reviewDataApi';
 
-jest.mock('../../../utils/api', () => ({ api: jest.fn() }));
-jest.mock('../../routes/constants', () => ({ base_url: '' }));
-const deferred = () => {
-  let resolve;
-  let reject;
-  const promise = new Promise((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-};
-const response = results => ({ data: { results, next: null } });
-const paginatedApi = record => async ({ url }) => {
-  if (url.includes('assay_data_property')) return response([{ id: 3, data_type: 'float' }]);
-  if (url.includes('site_observation')) return { data: { results: [record], next: '/next' } };
-  if (url === '/next') return response([{ id: 6, compound: 5, text_value: 'text' }]);
-  return response([record]);
-};
+jest.mock('../../../utils/api', () => ({ api: jest.fn(), METHOD: { GET: 'GET' } }));
+jest.mock('../../routes/constants', () => ({ base_url: 'https://example.test' }));
 
-describe('review score reads', () => {
-  it('uses supported observation/compound filters, follows pagination and deduplicates overlapping result IDs', async () => {
+const definitions = [
+  { id: 7, result_property: 'Energy', data_type: 'float', unit: 'kcal/mol' },
+  { id: 8, result_property: 'Energy', data_type: 'float', unit: 'kJ/mol' }
+];
+const scores = () => loadReviewScoreData({ targetId: '42' });
+const grades = () => loadReviewGrades(42);
+
+describe('target review reads', () => {
+  it('gets definitions and every observation and compound measurement in one request', async () => {
     expect.hasAssertions();
     api.mockReset();
-    const record = { id: 5, site_observation: 1, computed_set: 7, float_value: 0 };
-    api.mockImplementation(paginatedApi(record));
-    const result = await loadReviewScoreData({
-      targetId: 1,
-      observations: [
-        { id: 1, cmpd: 5 },
-        { id: 1, cmpd: 5 }
-      ]
-    });
-    expect(result.records).toStrictEqual([record, { id: 6, compound: 5, text_value: 'text' }]);
-    expect(result.definitions).toStrictEqual([{ id: 3, data_type: 'float' }]);
-    expect(api.mock.calls.map(([request]) => request.url)).toStrictEqual(
-      expect.arrayContaining([
-        '/api/assay_data_property/?target=1',
-        '/api/activity_data/?site_observation=1',
-        '/api/activity_data/?compound=5',
-        '/next'
-      ])
+    const records = Array.from({ length: 5001 }, (_, id) => ({
+      id: id + 1,
+      site_observation: id + 1,
+      computed_set: 12,
+      result_property: 7,
+      float_value: id
+    }));
+    records.push(
+      { id: 5002, site_observation: 1, computed_set: 13, result_property: 7, float_value: null },
+      { id: 5003, site_observation: null, compound: 6, result_property: 8, raw_value: '>2', numeric_modifier: '>' },
+      { id: 5004, site_observation: 2, computed_set: null, result_property: 7, raw_value: '?', parsing_error: true }
     );
-    expect(api).toHaveBeenCalledTimes(4);
-    expect(api.mock.calls.every(([request]) => !request.url.includes('result_upload__target') && !request.method)).toBe(
-      true
+    api.mockResolvedValueOnce({ data: { target_id: 42, definitions, records } });
+
+    expect(await scores()).toStrictEqual({ definitions, records });
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'https://example.test/api/targets/42/review-scores/', method: 'GET' })
     );
   });
 
-  it('bounds requests through all pages instead of issuing one unbounded request per card', async () => {
+  it('reads grades independently and preserves newest-first history, including ties and automatic statuses', async () => {
     expect.hasAssertions();
     api.mockReset();
-    let pending = 0;
-    let maximum = 0;
-    api.mockImplementation(async () => {
-      pending++;
-      maximum = Math.max(maximum, pending);
-      await new Promise(resolve => setTimeout(resolve, 1));
-      pending--;
-      return response([]);
-    });
-    await loadReviewScoreData({
-      targetId: 1,
-      observations: Array.from({ length: 15 }, (_, id) => ({ id, cmpd: id % 3 }))
-    });
-    expect(maximum).toBe(4);
-    expect(pending).toBe(0);
-    expect(api).toHaveBeenCalledTimes(19);
-  });
+    const timestamp = '2026-12-08T09:00:00Z';
+    const results = [
+      { id: 3, site_observation: 1, status: 'BAD', user: 8, main_status: false, timestamp, comment: 'Check' },
+      { id: 2, site_observation: 1, status: 'GOOD', user: 7, main_status: true, timestamp },
+      { id: 1, site_observation: 2, status: 'NONE', user: null, auto_assigned: true, timestamp }
+    ];
+    api.mockResolvedValueOnce({ data: { target_id: 42, results } });
 
-  it('stops queued reads and pagination when their owner is cancelled', async () => {
-    expect.hasAssertions();
-    api.mockReset();
-    const work = [];
-    let active = true;
-    api.mockImplementation(() => {
-      const request = deferred();
-      work.push(request);
-      return request.promise;
-    });
-    const pending = loadReviewScoreData({
-      targetId: 1,
-      observations: Array.from({ length: 10 }, (_, id) => ({ id })),
-      active: () => active
-    });
-    expect(work).toHaveLength(4);
-    active = false;
-    work.forEach(request => request.resolve({ data: { results: [{ id: 1 }], next: '/more' } }));
-    expect(await pending).toStrictEqual({ definitions: [], records: [] });
-    expect(api).toHaveBeenCalledTimes(4);
-  });
-
-  it('reprioritizes on scroll and publishes complete visible scores while unrelated reads are pending', async () => {
-    expect.hasAssertions();
-    const work = new Map();
-    let updateViewport;
-    let active = true;
-    const unsubscribe = jest.fn();
-    const partial = jest.fn();
-    api.mockReset().mockImplementation(({ url }) => {
-      const request = deferred();
-      work.set(url, request);
-      return request.promise;
-    });
-    const pending = loadReviewScoreData({
-      targetId: 1,
-      observations: Array.from({ length: 10 }, (_, id) => ({ id, cmpd: 100 + id })),
-      active: () => active,
-      subscribeVisible: fn => {
-        updateViewport = fn;
-        fn(['9']);
-        return unsubscribe;
-      },
-      onPartial: partial
-    });
-    const resolve = async (query, rows) => {
-      work.get('/api/' + query).resolve(response(rows));
-      await Promise.resolve();
-      await Promise.resolve();
-    };
-    await resolve('assay_data_property/?target=1', [{ id: 2 }]);
-    await resolve('activity_data/?site_observation=9', [{ id: 90 }]);
-    expect(partial).not.toHaveBeenCalled();
-    updateViewport(['8']);
-    await resolve('activity_data/?compound=109', []);
-    await resolve('activity_data/?site_observation=8', [{ id: 80 }]);
-    await resolve('activity_data/?compound=108', [{ id: 81 }]);
-    await new Promise(done => setTimeout(done, 100));
-    expect(partial).toHaveBeenLastCalledWith({
-      definitions: [{ id: 2 }],
-      records: [{ id: 80 }, { id: 81 }],
-      readyIds: new Set(['8'])
-    });
-    updateViewport(['9']);
-    await new Promise(done => setTimeout(done, 100));
-    expect(partial.mock.calls.at(-1)[0].readyIds).toEqual(new Set(['8', '9']));
-    expect(api.mock.calls.filter(([{ url }]) => url.endsWith('compound=109'))).toHaveLength(1);
-    active = false;
-    work.forEach(request => request.resolve(response([])));
-    await pending;
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
-  });
-
-  it('reports failures and stops the remaining queue without falsely acknowledging empty scores', async () => {
-    expect.hasAssertions();
-    api.mockReset();
-    const work = [];
-    api.mockImplementation(() => {
-      const request = deferred();
-      work.push(request);
-      return request.promise;
-    });
-    const pending = loadReviewScoreData({ targetId: 1, observations: Array.from({ length: 10 }, (_, id) => ({ id })) });
-    const rejection = pending.catch(error => error);
-    work[0].reject(new Error('offline'));
-    expect(await rejection).toHaveProperty('message', 'offline');
-    work.slice(1).forEach(request => request.resolve(response([])));
-    await Promise.resolve();
-    expect(api).toHaveBeenCalledTimes(4);
-  });
-
-  it('rejects malformed response shapes and pagination loops', async () => {
-    expect.hasAssertions();
-    api.mockReset();
-    api.mockResolvedValueOnce({ data: {} });
-    await expect(loadReviewScoreData({ targetId: 1, observations: [] })).rejects.toThrow(
-      'Invalid Review score response'
+    expect(await grades()).toStrictEqual(results);
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'https://example.test/api/targets/42/review-grades/', method: 'GET' })
     );
-    api.mockResolvedValue({ data: { results: [], next: '/loop' } });
-    await expect(loadReviewScoreData({ targetId: 1, observations: [] })).rejects.toThrow('Repeated Review score page');
   });
+
+  it('accepts empty collections and definitions with no scores', async () => {
+    expect.hasAssertions();
+    api.mockReset();
+    api
+      .mockResolvedValueOnce({ data: { target_id: 42, definitions: [], records: [] } })
+      .mockResolvedValueOnce({ data: { target_id: 42, definitions, records: [] } })
+      .mockResolvedValueOnce({ data: { target_id: 42, results: [] } });
+    expect(await scores()).toStrictEqual({ definitions: [], records: [] });
+    expect(await scores()).toStrictEqual({ definitions, records: [] });
+    expect(await grades()).toStrictEqual([]);
+    expect(api).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [scores, { target_id: 43, definitions, records: [] }],
+    [scores, { target_id: 42, records: [] }],
+    [scores, { target_id: 42, definitions, records: null }],
+    [scores, { target_id: 42, definitions, records: [], next: '/page2' }],
+    [grades, { target_id: 43, results: [] }],
+    [grades, { results: [] }],
+    [grades, { target_id: 42, results: {} }],
+    [grades, { target_id: 42, results: [], next: '/page2' }]
+  ])('rejects invalid %p data without requesting another page (%#)', async (read, data) => {
+    expect.hasAssertions();
+    api.mockReset();
+    api.mockResolvedValueOnce({ data });
+    await expect(read()).rejects.toThrow(/Invalid/);
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([scores, grades])(
+    'propagates %p failures without falling back to unscoped or per-design reads',
+    async read => {
+      expect.hasAssertions();
+      api.mockReset();
+      const error = new Error('Target not found');
+      api.mockRejectedValueOnce(error);
+      await expect(read()).rejects.toBe(error);
+      expect(api).toHaveBeenCalledTimes(1);
+    }
+  );
 });

@@ -240,6 +240,17 @@ describe('review snapshot settings', () => {
     expect(next.nglReducers).toBe(current.nglReducers);
   });
 
+  it('clears live grades on a different target, including direct snapshot hydration', () => {
+    expect.hasAssertions();
+    const state = rootReducer(undefined, setTargetOn(7));
+    const history = [{ id: 13, site_observation: 7 }];
+    const live = { ...state, apiReducers: { ...state.apiReducers, quality_statuses: history } };
+    expect(rootReducer(live, setTargetOn(7)).apiReducers.quality_statuses).toBe(history);
+    expect(rootReducer(live, setTargetOn(8)).apiReducers.quality_statuses).toStrictEqual([]);
+    const saved = { ...state, apiReducers: { ...state.apiReducers, target_on: 8, quality_statuses: [{ id: 14 }] } };
+    expect(rootReducer(live, setEntireState(saved)).apiReducers.quality_statuses).toStrictEqual([]);
+  });
+
   it('uses live quality history on full hydration and canonicalizes the score ID for every Review control', () => {
     expect.hasAssertions();
     const live = rootReducer(undefined, setTargetOn(7));

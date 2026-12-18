@@ -71,16 +71,10 @@ export const RhsReviewPanel = () => {
   );
   const result = useRhsObservationResult();
   const model = useRhsReviewData(result);
-  const { items, scoreDefinitions, scoreDataStatus, readyScoreIds } = model;
+  const { items, scoreDefinitions, scoreDataStatus } = model;
   const renderDetails = useCallback(
-    item => (
-      <ReviewCardDetails
-        item={item}
-        scoreDefinitions={scoreDefinitions}
-        scoreStatus={readyScoreIds?.has(item.id) ? 'ready' : scoreDataStatus}
-      />
-    ),
-    [scoreDefinitions, scoreDataStatus, readyScoreIds]
+    item => <ReviewCardDetails item={item} scoreDefinitions={scoreDefinitions} scoreStatus={scoreDataStatus} />,
+    [scoreDefinitions, scoreDataStatus]
   );
   return (
     <>
@@ -115,7 +109,6 @@ export const RhsReviewPanel = () => {
           Card={RhsReviewCard}
           scale={cardSizePercent / 100}
           items={items}
-          onVisibleIds={model.prioritizeScores}
           renderHeading={renderHeading}
           renderImage={renderImage}
           renderActions={renderActions}

@@ -1720,3 +1720,94 @@ in ascending order. `reviewSettings.js` preserves the filename sort and directio
   passed with the two existing size warnings. All 262 Moorhen assets verified.
 - **NOT RUN, user acceptance.** Open Design Review, choose **Show all**, select **Original filename**
   and toggle **Ascending** to reverse the file groups.
+
+### Target-wide score and grade reads (2026-12-18)
+
+**Requirement and dependency.** [Frontend #2474](https://github.com/m2ms/fragalysis-frontend/issues/2474)
+and [backend #1112](https://github.com/xchem/fragalysis-backend/issues/1112) request one independent
+GET per collection for the selected target. Deploy [backend PR #1113](https://github.com/xchem/fragalysis-backend/pull/1113)
+with the backend migrations, including 0182 for computed-set links. The merged query uses property ownership
+and can return records whose set remains null. The [original proposal](design-review-backend-bulk-reads.md)
+and [earlier performance measurements](preview-startup-performance.md#design-review-scores) remain available.
+
+**Implementation.** The shared [reader](../js/components/preview/review/reviewDataApi.js) checks the returned
+target ID and rejects partial or malformed collections. There is no fallback to per-design or global reads.
+
+- Once RHS designs are loaded, [the score hook](../js/components/preview/review/useRhsReviewData.js) requests
+  `/api/targets/{id}/review-scores/` for the shared navigator and panel. Definitions and records arrive together.
+  This supersedes the earlier viewport queue and partial score updates. Scrolling and filtering no longer affect
+  requests. The existing model combines inline scores with observation and compound measurements. Retry remains
+  available after failure. The hook cancels obsolete requests through Axios.
+- [QualityStatusService](../js/components/preview/molecule/moleculeView/qualityStatus/QualityStatusService.js)
+  starts on target selection and repeats every ten minutes. The [refresh action](../js/components/preview/molecule/moleculeView/qualityStatus/api/apiActions.js)
+  also runs after export. It reads `/api/targets/{id}/review-grades/`, preserves server order and history, ignores
+  superseded responses and rereads after a concurrent save. A failed refresh retains the last valid grades.
+  [Target changes and full hydration](../js/reducers/rootReducer.js) keep live grades only for the same target.
+  Snapshot payloads, grade writes, on-demand observation history and LHS activity reads are unchanged.
+
+**Verification**
+
+- **PASS, automated.** `corepack yarn test:ci --runTestsByPath` passed 114 tests across 11 focused suites,
+  including the Review API, hook, model, grid, shared controls, status service and snapshot tests. Coverage
+  includes 5,001+ results, failures, retries, target changes, polling, concurrent saves and export promotion.
+  `corepack yarn test:ci --silent` passed 1,096 tests in 146 suites both before and after moving the target
+  reset into the existing root reducer branch. The final focused run of five score, grade and settings
+  suites passed all 59 tests with `--testTimeout=30000`. Targeted ESLint, Prettier and `git diff --check` passed.
+- **PASS, production.** An isolated copy kept the running Django development bundle available.
+  `corepack yarn build` passed including the bundle-stats check. Webpack reported its two size warnings and
+  dotenv reported the omitted local `.env`. `corepack yarn verify:moorhen-assets` verified 262 files
+  (76,158,196 bytes).
+- **PASS, local API and Chrome.** On Flavi_NS5_RdRp, one scores GET returned 22 definitions and 17,378
+  distinct results for 1,000 designs. One grades GET returned 1,402 distinct statuses. Both endpoints
+  returned 404 for a missing target. Chrome recorded HTTP 200 in 644 ms for scores and 38 ms for grades
+  on one local target load. These are individual request times. The independent LHS property and upload
+  queries remained visible. Review offered ten score choices. Sorting by Energy updated both views. The
+  first five card values matched the five lowest values in the API, starting with v216a at −264.777415.
+  Filtering for green returned no cards and clearing it restored the order.
+- **PASS, local snapshot smoke check.** Rotated the viewer, saved anonymous snapshot 1 in local project 1,
+  reopened it and observed one GET per Review collection on reload. Added and removed hit 5iq6-a and design
+  v1a, confirming the original ligand and protein remained visible. Chrome reported the existing GridLegacy
+  warning, a service-status notice and cross-origin stylesheet warnings during image capture.
+- **NOT RUN, browser limitations.** The one local target had only NONE statuses and Chrome was signed out.
+  Live personal saves, export promotion and cross-target isolation remain unverified in a browser. There was
+  no second same-project snapshot for a live transition. Frame-by-frame camera and dialog checks and the
+  full layout matrix were outside this data-read check. User acceptance is pending.
+
+**Recommended manual checks.** Open a large target and confirm one GET per Review collection. Sort by Energy
+and scroll to distant cards. On a signed-in test target, save a grade and comment, reload, and compare the
+personal grade and main status in Review and Designs. Switch targets and check that earlier grades disappear.
+
+#### Signed-in grade and comment persistence (2026-12-18)
+
+**PASS, local Chrome follow-up.** The signed-in Flavi_NS5_RdRp session had 1,136 designs. Card v1a
+(observation 403) had no prior personal review and its shared status was Ungraded. Selected green and
+entered “Local persistence test for #2474. Verify this green grade and comment after reload.” The card
+showed Unsaved until **Save comment**. One POST to `/api/site_observation_quality/` returned HTTP 201
+with review ID 1539, `GOOD` and `main_status: false`. The card showed Saved and cleared the editor.
+
+After a full page reload, `GET /api/targets/1/review-grades/` returned HTTP 200 and contained the same
+ID, reviewer, grade and exact comment once. Reopened Designs → Review. The green personal grade was
+selected, the new-comment editor was empty, and **History** showed the saved text once under GOOD.
+The shared status remained Ungraded. The test review remains on localhost. This completes the earlier
+personal-save check. Export promotion, cross-target browser checks and user acceptance remain pending.
+
+#### Signed-in SDF export and main grade promotion (2026-12-18)
+
+**PASS, local Chrome.** On Flavi_NS5_RdRp, v1a had a green personal grade and a white, ungraded main
+indicator in both Design Review and the Design navigator. Confirmed **Download SDF file** once for all
+1,136 designs. The export returned HTTP 200 and the client immediately fetched the target's review grades
+again (HTTP 200). Without a page reload, both main indicators turned green and the personal selection
+cleared. History showed GOOD and the original comment once under **Current shared status**. Filtering
+by green main status left only v1a in both views (one pose, one observation).
+
+**PASS, saved records and file.** The target feed and observation 403's quality endpoint both showed
+review 1539 with `main_status` changed from false to true. The grade, timestamp and comment were unchanged.
+The export also made the automatically assigned `NONE` records main for the other 1,135 designs. They
+remain ungraded. The browser automation timed out waiting for the download event, but the saved file
+matched the response size (4,521,677 bytes). A Node comparison of the SDF against the target feed found
+1,136 unique observation IDs, zero missing IDs and zero grade mismatches. The sole v1a record contained
+`GOOD` and the exact comment from the persistence check above.
+
+**Manual check.** Open Designs → Review, filter by green main status and compare v1a's History and
+navigator indicator with the SDF entry for observation 403. Cross-target browser checks and user
+acceptance remain pending.

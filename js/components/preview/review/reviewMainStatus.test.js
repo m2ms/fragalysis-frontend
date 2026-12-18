@@ -10,7 +10,6 @@ import { DJANGO_CONTEXT } from '../../../utils/djangoContext';
 import apiReducers from '../../../reducers/api/apiReducers';
 import { ToastContext } from '../../toast';
 import { QualityStatusWrapper } from '../molecule/moleculeView/qualityStatus/QualityStatusWrapper';
-import { getQualityStatuses } from '../molecule/moleculeView/qualityStatus/api/api';
 import { refreshQualityStatuses } from '../molecule/moleculeView/qualityStatus/api/apiActions';
 import { ReviewCard } from './ReviewCard';
 import { ReviewStatusControls } from './ReviewStatusControls';
@@ -354,15 +353,14 @@ describe('personal grades and comments on Review cards', () => {
     expect(JSON.stringify(store.getState())).not.toContain('"draft"');
   });
 
-  it('restores the personal grade from later pages of the quality feed after a fresh load', async () => {
+  it('restores the personal grade and shared summary from the same target read after a fresh load', async () => {
     expect.hasAssertions();
-    setup();
-    api
-      .mockResolvedValueOnce({ data: { results: [record({ id: 1 })], next: '/page2' } })
-      .mockResolvedValueOnce({ data: { results: [personal({ id: 2 })], next: null } });
-    const records = await getQualityStatuses();
-    expect(records).toHaveLength(2);
-    render(setup(records).page(true));
+    const test = setup();
+    api.mockResolvedValueOnce({ data: { target_id: 1, results: [personal({ id: 2 }), record({ id: 1 })] } });
+    await test.store.dispatch(refreshQualityStatuses());
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(api.mock.calls[0][0].url).toMatch(/\/api\/targets\/1\/review-grades\/$/);
+    render(test.page(true));
     expect(light('red')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Quality status for v1a: GOOD' })).toBeInTheDocument();
   });
@@ -375,12 +373,18 @@ describe('personal grades and comments on Review cards', () => {
     render(test.page(true));
     const poll = deferred();
     api.mockReturnValueOnce(poll.promise).mockResolvedValueOnce({
-      data: { results: [{ ...review, main_status: true }, { ...shared, main_status: false }], next: null }
+      data: {
+        target_id: 1,
+        results: [
+          { ...review, main_status: true },
+          { ...shared, main_status: false }
+        ]
+      }
     });
     const pending = test.store.dispatch(refreshQualityStatuses());
     await act(async () => {
       await test.store.dispatch(refreshQualityStatuses());
-      poll.resolve({ data: { results: [review, shared], next: null } });
+      poll.resolve({ data: { target_id: 1, results: [review, shared] } });
       await pending;
     });
     expect(screen.getByRole('button', { name: 'Quality status for v1a: BAD' })).toBeVisible();

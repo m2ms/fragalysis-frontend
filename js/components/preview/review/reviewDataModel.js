@@ -88,7 +88,7 @@ export const buildReviewDataModel = ({
   const includeRow = record => {
     if (!record || seenRows.has(present(record.id) ? `id:${record.id}` : record)) return;
     seenRows.add(present(record.id) ? `id:${record.id}` : record);
-    // Compound requests may include other targets. Only this target's downloaded property definitions qualify.
+    // Only this target's property definitions qualify, including for activity data carried by poses.
     if (
       Array.isArray(scoreData.definitions) &&
       present(record.result_property) &&

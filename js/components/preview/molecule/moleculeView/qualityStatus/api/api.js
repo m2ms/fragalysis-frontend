@@ -2,8 +2,8 @@ import { api, METHOD } from '../../../../../../utils/api';
 import { base_url } from '../../../../../routes/constants';
 
 export const getQualityStatusPages = async (observationId, active = () => true) => {
-  const query = observationId == null ? '' : `?site_observation=${encodeURIComponent(observationId)}`;
-  let url = `${base_url}/api/site_observation_quality/${query}`;
+  if (observationId == null) return [];
+  let url = `${base_url}/api/site_observation_quality/?site_observation=${encodeURIComponent(observationId)}`;
   const records = new Map();
   const pages = new Set();
   while (url && active()) {
@@ -13,18 +13,12 @@ export const getQualityStatusPages = async (observationId, active = () => true) 
     if (!active()) return [];
     if (!Array.isArray(data?.results)) throw new Error('Invalid status history.');
     for (const record of data.results) {
-      if (observationId == null || record.site_observation === observationId) records.set(record.id, record);
+      if (record.site_observation === observationId) records.set(record.id, record);
     }
     url = data.next;
   }
   return [...records.values()];
 };
-
-export const getQualityStatuses = () =>
-  getQualityStatusPages().catch(err => {
-    console.log('error fetching site_observation_quality', err);
-    return [];
-  });
 
 export const postQualityStatuse = async data => {
   return api({
